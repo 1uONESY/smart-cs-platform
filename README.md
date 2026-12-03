@@ -128,7 +128,7 @@ mvn -DskipTests package && java -jar target/smart-cs-platform-0.0.1-SNAPSHOT.jar
 | agent1 | 123456 | AGENT | 坐席工作台接单 |
 | admin | 123456 | ADMIN | 坐席 + 管理 |
 
-演示路径：用户端登录 → 问"我的退款到哪了" → 机器人反问订单号 → 输入 `1234567890123` → 连问几轮 → 点"转人工客服" → 另开窗口用 agent1 登录坐席台接单 → 结束会话 → 数据库 `ticket` 表自动生成工单。
+演示路径：用户端登录 → 问"我的退款到哪了" → 机器人反问订单号 → 输入 `1234567890123` → 连问几轮 → 点"转人工客服" → 另开窗口用 agent1 登录坐席台接单 → 结束会话 → 数据库 `ticket` 表自动生成工单、`chat_message` 表记录完整对话。
 
 ---
 
@@ -192,6 +192,8 @@ Redis key：`cs:hist:{sid}`（List，每条 JSON）、`cs:state:{sid}`（Hash：
 
 工单状态机：`PENDING → PROCESSING → RESOLVED → CLOSED`，坐席 `accept` 时置 PROCESSING 并绑定 agent_id，`close` 时置 RESOLVED。
 
+对话消息与会话状态也同步落库 `chat_message` / `chat_session` 表（`ChatMessageRepository`）：Redis 只是 30 分钟热窗口，坐席接单回放从 MySQL 读完整历史，不依赖 Redis 窗口。
+
 ### 6. 敏感词：DFA 前缀树
 
 朴素做法是 N 个词逐个 `contains`，复杂度 O(N×L)。DFA 把所有词构建成一棵前缀树，一次扫描 O(L) 就能匹配任意长度的词，与词库规模无关。
@@ -238,6 +240,7 @@ WebSocket 消息协议（JSON）：
 - **向量库在内存**：重启重建，不支持增量持久化。数据量上万条后应换 Milvus / pgvector。
 - **单机会话池**：多实例部署时 `ConcurrentHashMap` 不共享，需引入 Redis Pub/Sub 或网关层粘性会话。
 - **工单只做了状态流转**，没有分配策略、超时回收、坐席在线状态机。
+- **订单查询用的是演示表 `demo_order`**，不是真实订单中心；生产应改为订单中心 RPC，查询入口 `OrderRepository` 已隔离。
 - **无 Key 时走 Mock 流式**，用于演示打字机效果，不产生真实语义回复。
 
 ---
