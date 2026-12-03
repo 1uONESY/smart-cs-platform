@@ -92,18 +92,30 @@ spring.datasource.username=boot
 spring.datasource.password=123456
 spring.data.redis.database=1
 
-# 留空则走 Mock 流式，方便无 Key 演示
-llm.api-key=sk-xxxxxxxx
+# Key 通过环境变量注入，不写进代码库（见下方启动方式）
 llm.base-url=https://api.deepseek.com
+llm.api-key=${DEEPSEEK_API_KEY:}
 llm.model=deepseek-chat
 ```
+
+> 没配 Key 时 `llm.api-key` 为空，自动降级为内置 Mock 流式回复，方便无 Key 演示打字机效果。
 
 ### 4. 启动
 
 ```bash
+# Windows PowerShell
+$env:DEEPSEEK_API_KEY="sk-你的key"
 mvn -DskipTests package
 java -jar target/smart-cs-platform-0.0.1-SNAPSHOT.jar
 ```
+
+```bash
+# Linux / macOS
+export DEEPSEEK_API_KEY="sk-你的key"
+mvn -DskipTests package && java -jar target/smart-cs-platform-0.0.1-SNAPSHOT.jar
+```
+
+**为什么用环境变量而不是配置文件**：这个仓库是公开的，key 一旦 commit 进历史就永久留在 commit 里，删掉文件也没用（`git log -p` 还能翻出来），GitHub 的 secret scanning 也会推给 Key 提供商触发自动吊销。正确做法就是配置里只留占位符 `${DEEPSEEK_API_KEY:}`，密钥由运行环境注入。
 
 - 用户端：http://localhost:8090/
 - 坐席端：http://localhost:8090/agent.html
