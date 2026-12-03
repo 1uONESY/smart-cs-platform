@@ -1,16 +1,13 @@
 package com.luonesy.cs.chat;
 
-import org.springframework.context.annotation.Primary;
 import org.springframework.stereotype.Service;
 
 import java.util.function.Consumer;
 
 /**
- * 阶段 1 占位实现：逐字回声，用来验证 WebSocket 双向通信和打字机效果。
- * 阶段 2 接上大模型后由 LlmChatService 通过 @Primary 顶替。
+ * 最原始的占位实现，仅供单测/对照，正常运行时由 LlmChatService（@Primary）接管。
  */
 @Service
-@Primary
 public class EchoChatService implements ChatService {
 
     @Override

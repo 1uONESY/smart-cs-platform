@@ -19,4 +19,8 @@ public interface ChatService {
      */
     void stream(String sessionId, long userId, String content,
                 Consumer<String> onDelta, Runnable onDone, Consumer<String> onError);
+
+    /** 用户主动停止或连接断开时，取消上游正在进行的请求（省 token） */
+    default void cancel(String sessionId) {
+    }
 }

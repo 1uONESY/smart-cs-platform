@@ -127,6 +127,8 @@ public class ChatWebSocketHandler extends TextWebSocketHandler {
     public void afterConnectionClosed(WebSocketSession session, CloseStatus status) {
         WsConn conn = byWsId.remove(session.getId());
         if (conn != null) {
+            // 连接断了就别让上游大模型继续生成，白烧 token
+            chatService.cancel(conn.sessionId);
             bySessionId.remove(conn.sessionId);
             log.info("WS 关闭 sessionId={} code={} 剩余在线={}", conn.sessionId, status.getCode(), bySessionId.size());
         }
