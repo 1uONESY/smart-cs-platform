@@ -29,10 +29,13 @@ public class ConversationManager {
 
     private final StringRedisTemplate redis;
     private final ChatProperties props;
+    private final ChatMessageRepository chatMessageRepository;
 
-    public ConversationManager(StringRedisTemplate redis, ChatProperties props) {
+    public ConversationManager(StringRedisTemplate redis, ChatProperties props,
+                               ChatMessageRepository chatMessageRepository) {
         this.redis = redis;
         this.props = props;
+        this.chatMessageRepository = chatMessageRepository;
     }
 
     public record Msg(String role, String content) {
@@ -60,6 +63,12 @@ public class ConversationManager {
     }
 
     public void append(String sessionId, String role, String content) {
+        // 落库：Redis 是热窗口，MySQL 持久化完整历史；独立 try 保证 DB 故障不影响聊天
+        try {
+            chatMessageRepository.insertMessage(sessionId, role, content);
+        } catch (Exception e) {
+            log.warn("消息落库失败 sessionId={}: {}", sessionId, e.getMessage());
+        }
         try {
             String key = HIST_PREFIX + sessionId;
             Map<String, String> msg = new LinkedHashMap<>();

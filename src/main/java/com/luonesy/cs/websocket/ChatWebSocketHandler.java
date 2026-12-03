@@ -1,5 +1,6 @@
 package com.luonesy.cs.websocket;
 
+import com.luonesy.cs.chat.ChatMessageRepository;
 import com.luonesy.cs.chat.ChatService;
 import com.luonesy.cs.chat.ConversationManager;
 import com.luonesy.cs.config.ChatProperties;
@@ -46,6 +47,7 @@ public class ChatWebSocketHandler extends TextWebSocketHandler {
     private final ConversationManager conversation;
     private final TicketService ticketService;
     private final SensitiveWordFilter sensitiveWordFilter;
+    private final ChatMessageRepository chatMessageRepository;
 
     /** 业务会话 id -> 用户连接 */
     private final ConcurrentMap<String, WsConn> bySessionId = new ConcurrentHashMap<>();
@@ -58,12 +60,14 @@ public class ChatWebSocketHandler extends TextWebSocketHandler {
 
     public ChatWebSocketHandler(ChatService chatService, ChatProperties props,
                                 ConversationManager conversation, TicketService ticketService,
-                                SensitiveWordFilter sensitiveWordFilter) {
+                                SensitiveWordFilter sensitiveWordFilter,
+                                ChatMessageRepository chatMessageRepository) {
         this.chatService = chatService;
         this.props = props;
         this.conversation = conversation;
         this.ticketService = ticketService;
         this.sensitiveWordFilter = sensitiveWordFilter;
+        this.chatMessageRepository = chatMessageRepository;
     }
 
     static final class WsConn {
@@ -122,6 +126,7 @@ public class ChatWebSocketHandler extends TextWebSocketHandler {
         bySessionId.put(sessionId, conn);
         byWsId.put(session.getId(), conn);
         states.put(sessionId, new SessionState(sessionId, uid, name));
+        chatMessageRepository.insertSession(sessionId, uid);
         log.info("用户连接 sessionId={} user={} 当前在线={}", sessionId, name, bySessionId.size());
         sendEvent(conn, "ready", Map.of("sessionId", sessionId, "username", name, "role", "USER"));
     }
@@ -260,6 +265,7 @@ public class ChatWebSocketHandler extends TextWebSocketHandler {
         st.ticketId = ticketId;
         st.status = "WAITING";
         st.waitingSince = System.currentTimeMillis();
+        chatMessageRepository.updateSessionStatus(event.sessionId(), "WAITING");
         log.info("转人工 sessionId={} reason={} ticket={}", event.sessionId(), event.reason(), ticketId);
 
         WsConn userConn = bySessionId.get(event.sessionId());
@@ -278,6 +284,7 @@ public class ChatWebSocketHandler extends TextWebSocketHandler {
         }
         st.agentWsId = agent.ws.getId();
         st.status = "HUMAN";
+        chatMessageRepository.updateSessionStatus(sessionId, "HUMAN");
         if (st.ticketId > 0) {
             ticketService.assign(st.ticketId, agent.userId);
         }
@@ -323,6 +330,7 @@ public class ChatWebSocketHandler extends TextWebSocketHandler {
             return;
         }
         st.status = "CLOSED";
+        chatMessageRepository.updateSessionStatus(sessionId, "CLOSED");
         if (st.ticketId > 0) {
             ticketService.updateStatus(st.ticketId, TicketService.RESOLVED);
         }
@@ -349,11 +357,13 @@ public class ChatWebSocketHandler extends TextWebSocketHandler {
     }
 
     private String buildHistoryText(String sessionId) {
-        List<ConversationManager.Msg> history = conversation.history(sessionId);
+        List<Map<String, Object>> messages = chatMessageRepository.listMessages(sessionId);
         StringBuilder sb = new StringBuilder();
-        for (ConversationManager.Msg m : history) {
-            sb.append("assistant".equals(m.role()) ? "客服：" : "用户：")
-                    .append(m.content()).append("\n");
+        for (Map<String, Object> m : messages) {
+            String role = String.valueOf(m.get("role"));
+            String content = String.valueOf(m.get("content"));
+            sb.append("assistant".equals(role) ? "客服：" : "用户：")
+                    .append(content).append("\n");
         }
         return sb.toString();
     }
