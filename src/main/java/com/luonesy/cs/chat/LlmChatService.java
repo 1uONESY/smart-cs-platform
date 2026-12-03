@@ -1,10 +1,13 @@
 package com.luonesy.cs.chat;
 
 import com.luonesy.cs.config.LlmProperties;
+import com.luonesy.cs.filter.SensitiveWordFilter;
 import com.luonesy.cs.rag.RagService;
 import com.luonesy.cs.rag.VectorStore;
+import com.luonesy.cs.transfer.TransferRequestEvent;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.annotation.Primary;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
@@ -54,17 +57,26 @@ public class LlmChatService implements ChatService {
     private final ConversationManager conversation;
     private final IntentService intentService;
     private final OrderQueryService orderQueryService;
+    private final ApplicationEventPublisher eventPublisher;
+    private final SensitiveWordFilter sensitiveWordFilter;
     private final ConcurrentMap<String, Disposable> inflight = new ConcurrentHashMap<>();
+
+    /** 负面情绪关键词：命中直接转人工，不让机器人继续刺激用户 */
+    private static final List<String> NEGATIVE_WORDS = List.of(
+            "垃圾", "骗子", "投诉", "气死", "什么破", "废物", "退都退不了", "没人管");
 
     public LlmChatService(WebClient llmWebClient, LlmProperties props, RagService ragService,
                           ConversationManager conversation, IntentService intentService,
-                          OrderQueryService orderQueryService) {
+                          OrderQueryService orderQueryService, ApplicationEventPublisher eventPublisher,
+                          SensitiveWordFilter sensitiveWordFilter) {
         this.webClient = llmWebClient;
         this.props = props;
         this.ragService = ragService;
         this.conversation = conversation;
         this.intentService = intentService;
         this.orderQueryService = orderQueryService;
+        this.eventPublisher = eventPublisher;
+        this.sensitiveWordFilter = sensitiveWordFilter;
     }
 
     @Override
@@ -103,11 +115,40 @@ public class LlmChatService implements ChatService {
                 return;
             }
 
-            // ③ 普通问答：RAG 检索 + 历史上下文 + 大模型
+            // ③ 用户明确要转人工 / 负面情绪 → 直接升级，不让大模型继续答
+            if (intent.intent() == IntentService.Intent.HUMAN) {
+                eventPublisher.publishEvent(new TransferRequestEvent(sessionId, userId, "用户主动要求"));
+                replyStatic("好的，这就帮你转接人工坐席，稍等一下～", sessionId, onDelta, onDone);
+                return;
+            }
+            boolean negative = NEGATIVE_WORDS.stream().anyMatch(content::contains);
+            if (negative) {
+                eventPublisher.publishEvent(new TransferRequestEvent(sessionId, userId, "负面情绪"));
+                replyStatic("非常抱歉给你带来不好的体验，我先帮你转接人工坐席，让同事优先处理～",
+                        sessionId, onDelta, onDone);
+                return;
+            }
+
+            // ④ 普通问答：RAG 检索 + 历史上下文 + 大模型
             List<VectorStore.Hit> hits = ragService.search(content);
             String systemPrompt = ragService.buildSystemPrompt(content);
             log.info("RAG 检索 sessionId={} 命中={} 条{}", sessionId, hits.size(),
                     hits.isEmpty() ? "" : " top1=" + String.format("%.3f", hits.get(0).score()));
+
+            // 连续两轮都查不到资料 → 兜底转人工
+            int fallback = parseCount(state.get("fallbackCount"));
+            if (hits.isEmpty()) {
+                fallback++;
+                conversation.putState(sessionId, Map.of("fallbackCount", String.valueOf(fallback)));
+            } else if (fallback > 0) {
+                conversation.putState(sessionId, Map.of("fallbackCount", "0"));
+            }
+            if (fallback >= 2) {
+                replyStatic("这个问题我连着查了两次都没找到准确资料，为了避免误导你，我直接帮你转人工吧～",
+                        sessionId, onDelta, onDone);
+                eventPublisher.publishEvent(new TransferRequestEvent(sessionId, userId, "连续兜底失败"));
+                return;
+            }
 
             if (!props.enabled()) {
                 mockStream(content, hits, sessionId, onDelta, onDone, onError);
@@ -152,8 +193,10 @@ public class LlmChatService implements ChatService {
                         frame -> {
                             String delta = parseDelta(frame);
                             if (delta != null && !delta.isEmpty()) {
-                                acc.append(delta);
-                                onDelta.accept(delta);
+                                // 大模型输出同样过敏感词，避免生成违规内容
+                                String safe = sensitiveWordFilter.filter(delta);
+                                acc.append(safe);
+                                onDelta.accept(safe);
                             }
                         },
                         err -> {
@@ -271,6 +314,14 @@ public class LlmChatService implements ChatService {
     private static String abbreviate(String s, int max) {
         String one = s.replace('\n', ' ');
         return one.length() <= max ? one : one.substring(0, max) + "…";
+    }
+
+    private static int parseCount(String v) {
+        try {
+            return v == null ? 0 : Integer.parseInt(v);
+        } catch (NumberFormatException e) {
+            return 0;
+        }
     }
 
     @Override

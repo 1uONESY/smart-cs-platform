@@ -111,6 +111,13 @@
   }
   .msg.bot .bubble { background: var(--bubble-bot); border-top-left-radius: 4px; }
   .msg.user .bubble { background: var(--bubble-user); color: #fff; border-top-right-radius: 4px; }
+  .msg.agent .avatar { background: #e8f7f2; color: #0f9d76; }
+  .msg.agent .bubble { background: #e8f7f2; border-top-left-radius: 4px; }
+  .link-btn {
+    background: none; border: 0; color: var(--brand); font-size: 11px; cursor: pointer;
+    padding: 0; text-decoration: underline; text-underline-offset: 2px;
+  }
+  .link-btn:hover { color: #2c50b8; }
   .bubble .cursor {
     display: inline-block; width: 7px; height: 15px; background: var(--brand);
     vertical-align: -2px; margin-left: 2px; animation: blink .8s infinite;
@@ -222,7 +229,10 @@
       </div>
       <div class="hintline">
         <span id="connHint">-</span>
-        <span id="typingHint"></span>
+        <span style="display:flex;gap:12px;align-items:center">
+          <button class="link-btn" onclick="requestHuman()">转人工客服</button>
+          <span id="typingHint"></span>
+        </span>
       </div>
     </div>
   </main>
@@ -377,6 +387,22 @@ function handleMessage(msg) {
     case 'done':
       finishStream();
       break;
+    case 'agent_joined':
+      finishStream();
+      appendBot(`坐席「${msg.agentName}」已接入（工单 #${msg.ticketId}），可以直接和他沟通`, true);
+      break;
+    case 'routed':
+      // 消息已转给人工，机器这边结束"生成中"状态
+      finishStream();
+      break;
+    case 'agent':
+      appendAgent(msg.content, msg.agentName);
+      break;
+    case 'closed':
+      appendBot(msg.content || '会话已结束', true);
+      $('sendBtn').disabled = true;
+      $('input').disabled = true;
+      break;
     case 'error':
       finishStream();
       appendBot('⚠️ ' + (msg.message || '服务异常'), true);
@@ -410,6 +436,7 @@ function send() {
 }
 
 let currentBubble = null;
+let currentWrap = null;
 let currentText = '';
 
 function startBotBubble() {
@@ -418,6 +445,7 @@ function startBotBubble() {
   wrap.innerHTML = `<div class="avatar">AI</div>
     <div><div class="bubble"><span class="cursor"></span></div><div class="meta">正在生成…</div></div>`;
   $('msgs').appendChild(wrap);
+  currentWrap = wrap;
   currentBubble = wrap.querySelector('.bubble');
   currentText = '';
   scrollBottom();
@@ -437,11 +465,17 @@ function finishStream() {
   streaming = false;
   setStreaming(false);
   if (currentBubble) {
-    currentBubble.textContent = currentText;
-    const meta = currentBubble.parentElement.querySelector('.meta');
-    if (meta) meta.textContent = 'AI 助手 · 刚刚';
+    if (!currentText) {
+      // 没有产生任何内容（比如消息已转人工），把空气泡删掉
+      if (currentWrap) currentWrap.remove();
+    } else {
+      currentBubble.textContent = currentText;
+      const meta = currentBubble.parentElement.querySelector('.meta');
+      if (meta) meta.textContent = 'AI 助手 · 刚刚';
+    }
   }
   currentBubble = null;
+  currentWrap = null;
   currentText = '';
   $('typingHint').textContent = '';
 }
@@ -466,6 +500,32 @@ function appendUser(text) {
   wrap.querySelector('.bubble').textContent = text;
   $('msgs').appendChild(wrap);
   scrollBottom();
+}
+
+function appendAgent(text, name) {
+  hideEmpty();
+  const wrap = document.createElement('div');
+  wrap.className = 'msg agent';
+  wrap.innerHTML = `<div class="avatar">坐</div>
+    <div><div class="bubble"></div><div class="meta"></div></div>`;
+  wrap.querySelector('.bubble').textContent = text;
+  wrap.querySelector('.meta').textContent = (name || '坐席') + ' · 人工';
+  $('msgs').appendChild(wrap);
+  scrollBottom();
+}
+
+function requestHuman() {
+  if (!ws || ws.readyState !== WebSocket.OPEN) {
+    appendBot('⚠️ 连接已断开，正在重连，请稍后重试', true);
+    return;
+  }
+  if (streaming) return;
+  appendUser('转人工');
+  hideEmpty();
+  ws.send(JSON.stringify({ type: 'message', content: '转人工' }));
+  streaming = true;
+  setStreaming(true);
+  startBotBubble();
 }
 
 function setStreaming(on) {

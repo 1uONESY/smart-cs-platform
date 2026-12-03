@@ -1,0 +1,322 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>坐席工作台 · 智能客服</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  :root {
+    --bg:#f3f5f9; --panel:#fff; --line:#e8eaf0; --text:#1f2430; --muted:#8b93a7;
+    --brand:#0f9d76; --brand-soft:#e8f7f2; --warn:#f59e0b; --err:#ef4444;
+  }
+  body { font-family:-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+    background:var(--bg); color:var(--text); height:100vh; overflow:hidden;
+    display:flex; align-items:center; justify-content:center; }
+
+  .login { position:fixed; inset:0; background:rgba(243,245,249,.97); display:flex;
+    align-items:center; justify-content:center; z-index:30; }
+  .login.hidden { display:none; }
+  .login-card { width:340px; background:#fff; padding:32px 28px; border-radius:16px;
+    box-shadow:0 18px 44px rgba(31,36,48,.14); }
+  .login-card h1 { font-size:19px; margin-bottom:6px; }
+  .login-card p { color:var(--muted); font-size:13px; margin-bottom:20px; }
+  .login-card label { font-size:13px; color:var(--muted); display:block; margin:12px 0 6px; }
+  .login-card input { width:100%; padding:11px 13px; border:1px solid var(--line);
+    border-radius:10px; font-size:14px; outline:none; }
+  .login-card input:focus { border-color:var(--brand); box-shadow:0 0 0 3px var(--brand-soft); }
+  .login-card button { width:100%; margin-top:18px; padding:12px; border:0; border-radius:10px;
+    background:var(--brand); color:#fff; font-size:15px; cursor:pointer; }
+  .login-err { color:var(--err); font-size:13px; margin-top:10px; min-height:18px; }
+
+  .app { width:min(1180px,96vw); height:min(780px,94vh); background:var(--panel);
+    border-radius:18px; overflow:hidden; display:flex; box-shadow:0 20px 50px rgba(31,36,48,.12); }
+
+  .queue { width:300px; border-right:1px solid var(--line); display:flex; flex-direction:column;
+    background:linear-gradient(180deg,#fbfefd,#f6fbf9); }
+  .queue-head { padding:18px 18px 12px; border-bottom:1px solid var(--line); }
+  .queue-head h2 { font-size:15px; }
+  .queue-head .sub { font-size:12px; color:var(--muted); margin-top:4px; }
+  .agent-me { display:flex; align-items:center; gap:8px; margin-top:12px; font-size:12px; color:var(--muted); }
+  .dot { width:8px; height:8px; border-radius:50%; background:var(--muted); }
+  .dot.on { background:var(--brand); box-shadow:0 0 0 3px rgba(15,157,118,.15); }
+
+  .list { flex:1; overflow-y:auto; padding:12px; display:flex; flex-direction:column; gap:10px; }
+  .item { background:#fff; border:1px solid var(--line); border-radius:12px; padding:12px; cursor:pointer;
+    transition:.15s; }
+  .item:hover { border-color:var(--brand); }
+  .item.active { border-color:var(--brand); box-shadow:0 0 0 3px var(--brand-soft); }
+  .item .top { display:flex; justify-content:space-between; align-items:center; margin-bottom:6px; }
+  .item .who { font-size:13px; font-weight:600; }
+  .item .wait { font-size:11px; color:var(--warn); }
+  .item .sum { font-size:12px; color:var(--muted); line-height:1.55; max-height:44px; overflow:hidden; }
+  .item .tag { font-size:11px; color:var(--brand); background:var(--brand-soft);
+    padding:2px 7px; border-radius:20px; display:inline-block; margin-top:7px; }
+  .empty-tip { text-align:center; color:var(--muted); font-size:12px; padding:30px 10px; line-height:1.9; }
+
+  .chat { flex:1; display:flex; flex-direction:column; min-width:0; }
+  .chat-head { padding:16px 22px; border-bottom:1px solid var(--line); display:flex;
+    justify-content:space-between; align-items:center; }
+  .chat-head h3 { font-size:15px; }
+  .chat-head .sub { font-size:12px; color:var(--muted); margin-top:3px; }
+  .btn-close { padding:8px 14px; border:1px solid #fecaca; color:var(--err); background:#fff;
+    border-radius:9px; font-size:13px; cursor:pointer; }
+  .btn-close:hover { background:#fef2f2; }
+  .btn-close:disabled { opacity:.4; cursor:not-allowed; }
+
+  .msgs { flex:1; overflow-y:auto; padding:20px 22px; display:flex; flex-direction:column; gap:14px; }
+  .msg { display:flex; gap:10px; max-width:78%; }
+  .msg.user { align-self:flex-start; }
+  .msg.me { align-self:flex-end; flex-direction:row-reverse; }
+  .avatar { width:30px; height:30px; border-radius:8px; display:grid; place-items:center;
+    font-size:12px; font-weight:600; flex:0 0 30px; background:#eef0f6; color:#5b6379; }
+  .msg.me .avatar { background:var(--brand-soft); color:var(--brand); }
+  .bubble { padding:10px 13px; border-radius:11px; font-size:14px; line-height:1.6;
+    white-space:pre-wrap; word-break:break-word; background:#f2f4f9; }
+  .msg.me .bubble { background:var(--brand); color:#fff; }
+  .sys { align-self:center; font-size:12px; color:var(--muted); background:#f6f7fb;
+    padding:5px 12px; border-radius:20px; }
+
+  .composer { border-top:1px solid var(--line); padding:14px 18px 18px; }
+  .composer .box { display:flex; gap:10px; align-items:flex-end; border:1px solid var(--line);
+    border-radius:12px; padding:8px 8px 8px 14px; }
+  .composer .box:focus-within { border-color:var(--brand); box-shadow:0 0 0 3px var(--brand-soft); }
+  textarea { flex:1; border:0; outline:none; resize:none; font-size:14px; line-height:1.6;
+    max-height:110px; min-height:24px; font-family:inherit; padding:4px 0; }
+  .send { width:38px; height:38px; border-radius:10px; border:0; background:var(--brand);
+    color:#fff; cursor:pointer; font-size:16px; }
+  .send:disabled { background:#c9d6d1; cursor:not-allowed; }
+  .hint { font-size:11px; color:var(--muted); margin-top:8px; }
+</style>
+</head>
+<body>
+
+<div class="login" id="login">
+  <div class="login-card">
+    <h1>坐席工作台</h1>
+    <p>用坐席账号登录：agent1 / 123456</p>
+    <label>用户名</label>
+    <input id="username" value="agent1"/>
+    <label>密码</label>
+    <input id="password" type="password" value="123456"/>
+    <button onclick="doLogin()">登录工作台</button>
+    <div class="login-err" id="loginErr"></div>
+  </div>
+</div>
+
+<div class="app">
+  <aside class="queue">
+    <div class="queue-head">
+      <h2>待接单队列</h2>
+      <div class="sub" id="queueSub">连接中…</div>
+      <div class="agent-me"><i class="dot" id="dot"></i><span id="agentName">未登录</span></div>
+    </div>
+    <div class="list" id="list">
+      <div class="empty-tip" id="emptyTip">暂无等待中的会话<br/>用户说「转人工」后会出现在这里</div>
+    </div>
+  </aside>
+
+  <main class="chat">
+    <div class="chat-head">
+      <div>
+        <h3 id="chatTitle">未选择会话</h3>
+        <div class="sub" id="chatSub">从左侧队列接单开始会话</div>
+      </div>
+      <button class="btn-close" id="btnClose" onclick="closeSession()" disabled>结束会话</button>
+    </div>
+    <div class="msgs" id="msgs">
+      <div class="empty-tip" style="margin:auto">接单后这里显示与用户的实时对话</div>
+    </div>
+    <div class="composer">
+      <div class="box">
+        <textarea id="input" rows="1" placeholder="回复用户，Enter 发送" disabled></textarea>
+        <button class="send" id="sendBtn" onclick="send()" disabled>➤</button>
+      </div>
+      <div class="hint" id="hint">等待接单…</div>
+    </div>
+  </main>
+</div>
+
+<script>
+let ws = null, token = localStorage.getItem('cs_agent_token'), me = null;
+let current = null;          // {sessionId, userName, ticketId}
+let isManualClose = false, retry = 0, hb = null, lastRecv = 0;
+const $ = id => document.getElementById(id);
+
+async function doLogin() {
+  $('loginErr').textContent = '';
+  try {
+    const resp = await fetch('/auth/login', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: $('username').value.trim(), password: $('password').value })
+    });
+    if (!resp.ok) { const e = await resp.json().catch(() => ({})); throw new Error(e.message || '登录失败'); }
+    const data = await resp.json();
+    if (data.role !== 'AGENT' && data.role !== 'ADMIN') throw new Error('该账号不是坐席账号');
+    token = data.token; me = data;
+    localStorage.setItem('cs_agent_token', token);
+    enter();
+  } catch (e) { $('loginErr').textContent = e.message; }
+}
+
+function enter() {
+  $('login').classList.add('hidden');
+  $('agentName').textContent = me.nickname + '（' + me.username + '）';
+  connect();
+}
+
+function connect() {
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  ws = new WebSocket(`${proto}://${location.host}/ws/chat?token=${encodeURIComponent(token)}`);
+  lastRecv = Date.now();
+  ws.onopen = () => {
+    retry = 0;
+    $('dot').className = 'dot on';
+    $('queueSub').textContent = '已连接，实时接收转人工请求';
+    setInterval(() => { if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'ping' })); }, 18000);
+  };
+  ws.onmessage = e => {
+    lastRecv = Date.now();
+    try { handle(JSON.parse(e.data)); } catch (err) {}
+  };
+  ws.onclose = () => {
+    $('dot').className = 'dot';
+    if (isManualClose) return;
+    const delay = Math.min(60000, 1000 * Math.pow(2, retry++)) * (0.6 + Math.random() * 0.6);
+    $('queueSub').textContent = `连接断开，${(delay / 1000).toFixed(1)}s 后重连…`;
+    setTimeout(connect, delay);
+  };
+}
+
+function handle(msg) {
+  switch (msg.type) {
+    case 'ready': $('queueSub').textContent = '坐席已就绪'; break;
+    case 'queue': renderQueue(msg.sessions || []); break;
+    case 'session_joined': joinSession(msg); break;
+    case 'user_message':
+      if (current && msg.sessionId === current.sessionId) addBubble('user', msg.userName, msg.content);
+      break;
+    case 'session_closed':
+      addSys('会话已结束');
+      resetCurrent();
+      break;
+    case 'user_left':
+      addSys(msg.userName + ' 已离开会话');
+      break;
+    case 'ping': ws.send(JSON.stringify({ type: 'pong' })); break;
+    case 'error': addSys('⚠️ ' + msg.message); break;
+  }
+}
+
+function renderQueue(sessions) {
+  $('queueSub').textContent = sessions.length ? `${sessions.length} 个会话等待接入` : '已连接，暂无等待';
+  const list = $('list');
+  list.innerHTML = '';
+  if (!sessions.length) {
+    list.innerHTML = '<div class="empty-tip">暂无等待中的会话<br/>用户说「转人工」后会出现在这里</div>';
+    return;
+  }
+  sessions.forEach(s => {
+    const div = document.createElement('div');
+    div.className = 'item' + (current && current.sessionId === s.sessionId ? ' active' : '');
+    div.innerHTML = `<div class="top"><span class="who"></span><span class="wait">${s.waitingSeconds}s</span></div>
+      <div class="sum"></div><span class="tag">工单 #${s.ticketId}</span>`;
+    div.querySelector('.who').textContent = s.userName;
+    div.querySelector('.sum').textContent = s.summary || '（无摘要）';
+    div.onclick = () => accept(s.sessionId);
+    list.appendChild(div);
+  });
+}
+
+function accept(sessionId) {
+  if (ws.readyState !== 1) return;
+  ws.send(JSON.stringify({ type: 'accept', sessionId }));
+  $('hint').textContent = '正在接入…';
+}
+
+function joinSession(msg) {
+  current = { sessionId: msg.sessionId, userName: msg.userName, ticketId: msg.ticketId };
+  $('chatTitle').textContent = '与 ' + msg.userName + ' 的会话';
+  $('chatSub').textContent = '工单 #' + msg.ticketId + ' · 处理中';
+  $('btnClose').disabled = false;
+  $('input').disabled = false;
+  $('sendBtn').disabled = false;
+  $('hint').textContent = '已接入，Enter 发送';
+  const box = $('msgs');
+  box.innerHTML = '';
+  if (msg.history) {
+    msg.history.split('\n').filter(Boolean).forEach(line => {
+      if (line.startsWith('用户：')) addBubble('user', msg.userName, line.slice(3));
+      else if (line.startsWith('客服：')) addBubble('me', '我', line.slice(3));
+    });
+  }
+  addSys('会话已接入');
+}
+
+function send() {
+  const el = $('input');
+  const text = el.value.trim();
+  if (!text || !current || ws.readyState !== 1) return;
+  ws.send(JSON.stringify({ type: 'message', sessionId: current.sessionId, content: text }));
+  addBubble('me', '我', text);
+  el.value = '';
+  el.style.height = 'auto';
+}
+
+function closeSession() {
+  if (!current) return;
+  if (!confirm('确认结束这个会话？结束后会生成工单记录。')) return;
+  ws.send(JSON.stringify({ type: 'close', sessionId: current.sessionId }));
+}
+
+function resetCurrent() {
+  current = null;
+  $('chatTitle').textContent = '未选择会话';
+  $('chatSub').textContent = '从左侧队列接单开始会话';
+  $('btnClose').disabled = true;
+  $('input').disabled = true;
+  $('sendBtn').disabled = true;
+  $('hint').textContent = '等待接单…';
+}
+
+function addBubble(who, name, text) {
+  const wrap = document.createElement('div');
+  wrap.className = 'msg ' + (who === 'me' ? 'me' : 'user');
+  wrap.innerHTML = `<div class="avatar"></div><div class="bubble"></div>`;
+  wrap.querySelector('.avatar').textContent = (name || '?').slice(0, 1);
+  wrap.querySelector('.bubble').textContent = text;
+  $('msgs').appendChild(wrap);
+  $('msgs').scrollTop = $('msgs').scrollHeight;
+}
+
+function addSys(text) {
+  const div = document.createElement('div');
+  div.className = 'sys';
+  div.textContent = text;
+  $('msgs').appendChild(div);
+  $('msgs').scrollTop = $('msgs').scrollHeight;
+}
+
+$('input').addEventListener('keydown', e => {
+  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
+});
+
+if (token) {
+  fetch('/auth/me', { headers: { Authorization: 'Bearer ' + token } })
+    .then(r => r.ok ? r.json() : Promise.reject(new Error('expired')))
+    .then(data => {
+      if (data.role !== 'AGENT' && data.role !== 'ADMIN') throw new Error('非坐席账号');
+      me = data;
+      enter();
+    })
+    .catch(() => {
+      localStorage.removeItem('cs_agent_token');
+      token = null;
+      $('login').classList.remove('hidden');
+    });
+} else {
+  $('login').classList.remove('hidden');
+}
+</script>
+</body>
+</html>
