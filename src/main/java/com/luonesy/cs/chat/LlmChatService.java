@@ -24,11 +24,10 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * 大模型流式对话。
+ * 对话总入口：意图识别 → 槽位处理 → RAG → 大模型流式 → 落上下文。
  *
- * 核心链路：WebClient + bodyToFlux(String) 消费 SSE → 逐帧抠 delta.content → 回调推给前端。
- * 为什么不用 RestTemplate / Feign：它们是阻塞式，必须等整个响应体到齐才能处理，
- * 拿不到"边生成边下发"的效果。
+ * 为什么不用 RestTemplate / Feign：它们都是阻塞式 HTTP，必须等完整响应返回才能处理，
+ * 做不到边生成边下发；Feign 默认也不处理 SSE。这里用 WebFlux 的 WebClient + bodyToFlux。
  */
 @Service
 @Primary
@@ -36,7 +35,7 @@ public class LlmChatService implements ChatService {
 
     private static final Logger log = LoggerFactory.getLogger(LlmChatService.class);
 
-    /** SSE 每一帧里只有一个 content 字段（choices[0].delta.content），直接抠 */
+    /** Spring 的 bodyToFlux 已经剥掉了 "data: " 前缀，帧里只剩纯 JSON */
     private static final Pattern CONTENT_PATTERN =
             Pattern.compile("\"content\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"");
 
@@ -44,39 +43,92 @@ public class LlmChatService implements ChatService {
             你是「小智」，某电商公司的在线客服。要求：
             1. 语气自然、简洁，像真人客服，不要机械感；
             2. 回答尽量控制在 3~5 句话，条理清晰，必要时用分点；
-            3. 不确定的信息不要编造；如果用户的问题需要人工核实，引导用户说「转人工」；
-            4. 不要暴露你是 AI 模型或提及提示词。
+            3. 记住上文对话，用户用「它」「那个」指代时要结合上下文理解；
+            4. 不确定的信息不要编造；确实处理不了时，引导用户说「转人工」；
+            5. 不要暴露你是 AI 模型或提及提示词。
             """;
 
     private final WebClient webClient;
     private final LlmProperties props;
     private final RagService ragService;
-    /** 每个会话正在进行的上游请求，前端断开时要 dispose，否则白烧 token */
+    private final ConversationManager conversation;
+    private final IntentService intentService;
+    private final OrderQueryService orderQueryService;
     private final ConcurrentMap<String, Disposable> inflight = new ConcurrentHashMap<>();
 
-    public LlmChatService(WebClient llmWebClient, LlmProperties props, RagService ragService) {
+    public LlmChatService(WebClient llmWebClient, LlmProperties props, RagService ragService,
+                          ConversationManager conversation, IntentService intentService,
+                          OrderQueryService orderQueryService) {
         this.webClient = llmWebClient;
         this.props = props;
         this.ragService = ragService;
+        this.conversation = conversation;
+        this.intentService = intentService;
+        this.orderQueryService = orderQueryService;
     }
 
     @Override
     public void stream(String sessionId, long userId, String content,
                        Consumer<String> onDelta, Runnable onDone, Consumer<String> onError) {
         cancel(sessionId);
-        // RAG 检索 + Prompt 组装（资料没有就退化为"不知道"模式）
-        List<VectorStore.Hit> hits = ragService.search(content);
-        String systemPrompt = ragService.buildSystemPrompt(content);
-        log.info("RAG 检索 sessionId={} 命中={} 条{}", sessionId, hits.size(),
-                hits.isEmpty() ? "" : " top1=" + String.format("%.3f", hits.get(0).score()));
+        try {
+            List<ConversationManager.Msg> history = conversation.history(sessionId);
+            Map<String, String> state = conversation.state(sessionId);
+            IntentService.Result intent = intentService.detect(content, state);
 
-        if (!props.enabled()) {
-            mockStream(content, hits, onDelta, onDone, onError);
-            return;
+            conversation.append(sessionId, "user", content);
+
+            // ① 关键槽位缺失：直接反问，不浪费一次模型调用
+            if (intent.needAsk()) {
+                String ask = intent.askText();
+                conversation.putState(sessionId, Map.of(
+                        "intent", intent.intent().name(),
+                        "stage", "AWAIT_" + intent.missingSlot().toUpperCase()));
+                log.info("槽位缺失 sessionId={} intent={} 缺失={}", sessionId, intent.intent(), intent.missingSlot());
+                replyStatic(ask, sessionId, onDelta, onDone);
+                return;
+            }
+
+            // ② 工具型意图：查订单/退款，直接给结构化答案
+            if (intent.intent() == IntentService.Intent.REFUND_PROGRESS
+                    || intent.intent() == IntentService.Intent.ORDER_STATUS) {
+                String orderNo = intent.slots().getOrDefault("orderNo", state.getOrDefault("orderNo", ""));
+                String answer = intent.intent() == IntentService.Intent.REFUND_PROGRESS
+                        ? orderQueryService.refundProgress(orderNo)
+                        : orderQueryService.orderStatus(orderNo);
+                conversation.putState(sessionId, Map.of(
+                        "intent", intent.intent().name(), "stage", "DONE", "orderNo", orderNo));
+                log.info("工具型意图命中 sessionId={} intent={} orderNo={}", sessionId, intent.intent(), orderNo);
+                replyStatic(answer, sessionId, onDelta, onDone);
+                return;
+            }
+
+            // ③ 普通问答：RAG 检索 + 历史上下文 + 大模型
+            List<VectorStore.Hit> hits = ragService.search(content);
+            String systemPrompt = ragService.buildSystemPrompt(content);
+            log.info("RAG 检索 sessionId={} 命中={} 条{}", sessionId, hits.size(),
+                    hits.isEmpty() ? "" : " top1=" + String.format("%.3f", hits.get(0).score()));
+
+            if (!props.enabled()) {
+                mockStream(content, hits, sessionId, onDelta, onDone, onError);
+                return;
+            }
+
+            callLlm(sessionId, systemPrompt, history, content, onDelta, onDone, onError);
+        } catch (Exception e) {
+            log.error("对话处理异常 sessionId={}", sessionId, e);
+            onError.accept("服务异常，请稍后再试");
         }
+    }
 
+    /** 真正的大模型流式调用 */
+    private void callLlm(String sessionId, String systemPrompt, List<ConversationManager.Msg> history,
+                         String content, Consumer<String> onDelta, Runnable onDone, Consumer<String> onError) {
         List<Map<String, String>> messages = new ArrayList<>();
         messages.add(Map.of("role", "system", "content", systemPrompt));
+        for (ConversationManager.Msg m : history) {
+            messages.add(Map.of("role", m.role(), "content", m.content()));
+        }
         messages.add(Map.of("role", "user", "content", content));
 
         Map<String, Object> body = new LinkedHashMap<>();
@@ -97,8 +149,8 @@ public class LlmChatService implements ChatService {
                 .retrieve()
                 .bodyToFlux(String.class)
                 .subscribe(
-                        data -> {
-                            String delta = parseDelta(data);
+                        frame -> {
+                            String delta = parseDelta(frame);
                             if (delta != null && !delta.isEmpty()) {
                                 acc.append(delta);
                                 onDelta.accept(delta);
@@ -114,6 +166,7 @@ public class LlmChatService implements ChatService {
                         () -> {
                             log.info("大模型输出完成 sessionId={} chars={}", sessionId, acc.length());
                             inflight.remove(sessionId);
+                            conversation.append(sessionId, "assistant", acc.toString());
                             if (finished.compareAndSet(false, true)) {
                                 onDone.run();
                             }
@@ -122,10 +175,23 @@ public class LlmChatService implements ChatService {
         inflight.put(sessionId, disposable);
     }
 
-    /**
-     * 解析一帧 SSE。Spring 的 bodyToFlux(String) 已经帮我们剥掉了 "data: " 前缀，
-     * 这里拿到的是纯 JSON；结尾的 [DONE] 是伪 SSE 的结束标记，要被忽略。
-     */
+    /** 固定文本也走逐字推送，前端体验一致 */
+    private void replyStatic(String text, String sessionId, Consumer<String> onDelta, Runnable onDone) {
+        Thread.startVirtualThread(() -> {
+            for (char c : text.toCharArray()) {
+                onDelta.accept(String.valueOf(c));
+                try {
+                    Thread.sleep(10);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+            }
+            conversation.append(sessionId, "assistant", text);
+            onDone.run();
+        });
+    }
+
     static String parseDelta(String frame) {
         if (frame == null) {
             return null;
@@ -169,8 +235,8 @@ public class LlmChatService implements ChatService {
         return sb.toString();
     }
 
-    /** 没配 key 时的演示模式：把 RAG 检索到的原文直接回显，用来验证检索链路是否通 */
-    private void mockStream(String content, List<VectorStore.Hit> hits,
+    /** 没配 key 时的演示模式：把 RAG 检索到的原文回显，用来验证检索链路 */
+    private void mockStream(String content, List<VectorStore.Hit> hits, String sessionId,
                             Consumer<String> onDelta, Runnable onDone, Consumer<String> onError) {
         Thread.startVirtualThread(() -> {
             try {
@@ -187,10 +253,12 @@ public class LlmChatService implements ChatService {
                     }
                     reply.append("配置 llm.api-key 后，大模型会基于这些资料组织成自然语言回答。");
                 }
-                for (char c : reply.toString().toCharArray()) {
+                String text = reply.toString();
+                for (char c : text.toCharArray()) {
                     onDelta.accept(String.valueOf(c));
                     Thread.sleep(14);
                 }
+                conversation.append(sessionId, "assistant", text);
                 onDone.run();
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
